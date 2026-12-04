@@ -23,7 +23,8 @@ If process_sheet is True, the sheet will be processed and the settings will be u
 Blank rows are skipped. If the link includes a `gid=`, that sheet tab is used, otherwise the first tab.
 
 Normal bingo sheets have the columns: name, description, points (optional).
-Tiles are read left to right, top to bottom onto the 5x5 card: rows 1-5 of the sheet are A1-E1, row 6 is A2, and so on.
+Tiles are placed on the card in the order of the board layout (see /board_layout). On the default 5x5 card they are read
+left to right, top to bottom: rows 1-5 of the sheet are A1-E1, row 6 is A2, and so on. No location column is needed.
 Tiles without a points value are worth `default_tile_points` (see /score config).
 
     Example of Normal Bingo Template is:
@@ -65,8 +66,8 @@ Posts a bingo card image in the corresponding team's Bingo Card Channel. Works i
 ### /mark_specific_tile_completed <team_name: str> <location: str>
 Marks a tile as completed for a specific team, adds the tile's points (plus any line or blackout bonus),
 redraws the Bingo Card, updates #score-board and posts the change in the team's chat channel.
-Works for 5x5 bingo style board, requires /set_image_bounds to properly display within image correctly
-Table Columns and Rows are labeled like Excel, Columns A - E with Rows 1 - 5
+Uses the board layout from /board_layout (default 5x5), requires /set_image_bounds to properly display within image correctly
+Table Columns and Rows are labeled like Excel, Columns A, B, C... with Rows 1, 2, 3...
 /mark_specific_tile_completed team_name: Team 1 location: A2
 
     Parameters:
@@ -75,6 +76,19 @@ Table Columns and Rows are labeled like Excel, Columns A - E with Rows 1 - 5
 
 ### /unmark_tile_completed <team_name: str> <location: str>
 Unmarks a completed tile, takes back its points (and any line or blackout bonus it was part of) and redraws the Bingo Card.
+
+### /board_layout [rows] [columns] [tiles] [reset]
+Shows or changes the normal bingo card's grid and which cells are tiles. The default is 5x5 with a tile in every cell.
+- rows / columns: grid size, 1-10 (columns A-J). Changing the size without `tiles` makes every cell a tile.
+- tiles: the tile cells in sheet order, e.g. `A1 C1 B2 A3 C3`. Sheet row 1 is the first cell listed, and so on. `all` means every cell.
+- reset: go back to the default 5x5 board.
+
+Lines for `line_bonus` are rows, columns and (on a square grid) diagonals made up entirely of tiles. On the X board above
+only the two diagonals count. Blackout means every tile in the layout. Set `line_bonus` to 0 in /score config to turn line bonuses off.
+The layout can't be changed while a team has completed tiles or a submission is pending. /reset_bingo_settings keeps the layout.
+
+    Example, a 3x3 card with tiles on the diagonals only:
+    /board_layout rows: 3 columns: 3 tiles: A1 C1 B2 A3 C3
 
 ### /update_score
 Updates the score in the #score-board channel, 
@@ -187,15 +201,15 @@ Shows recent score changes (only to you). Undone changes are struck through.
 Shows or changes scoring settings. Point and bonus changes only affect tiles marked afterwards.
 - default_tile_points: points for tiles with no points value in the sheet (default 1)
 - line_bonus: extra points for each completed row, column or diagonal (default 0 = off)
-- blackout_bonus: extra points for completing all 25 tiles (default 0 = off)
+- blackout_bonus: extra points for completing every tile in the board layout (default 0 = off)
 - approvals_required: how many different moderators must approve a /submit (default 1)
-- show_tile_count: show tiles completed on #score-board in normal bingo, counted against the tiles loaded, up to 25 (default on)
+- show_tile_count: show tiles completed on #score-board in normal bingo, counted against the tiles loaded, up to the number of tiles in the board layout (default on)
 
 ## Submissions
 
 ### /submit <proof: image> [tile] [note]
 Players submit a screenshot from the tile's channel. The tile is worked out from the channel,
-or given with `tile` (A1-E5, or the tile number in candyland / chutes and ladders).
+or given with `tile` (a location on the board layout such as A1, or the tile number in candyland / chutes and ladders).
 The submission is sent to #submissions (or #bot-commands if there is no #submissions channel) with Approve and Reject buttons.
 Only Bingo Moderators can use the buttons, and they keep working after the bot restarts.
 - Approve: once enough different moderators approve (a player can't approve their own), the tile is marked completed.

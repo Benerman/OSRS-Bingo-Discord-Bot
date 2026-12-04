@@ -21,8 +21,8 @@
             "prev": 0,
             "reroll": 0,
             "roll_history": [],
-            "image": "/home/benerman/github/OSRS-Bingo-Discord-Bot/images/bingo_card_image.png",
-            "board": "/home/benerman/github/OSRS-Bingo-Discord-Bot/template_images/bingo_card_image.png",
+            "image": "images/bingo_card_image.png",
+            "board": "template_images/bingo_card_image.png",
             "tiles_completed": []
         },
         "Team 2": {
@@ -30,8 +30,8 @@
             "prev": 0,
             "reroll": 0,
             "roll_history": [],
-            "image": "/home/benerman/github/OSRS-Bingo-Discord-Bot/images/bingo_card_image.png",
-            "board": "/home/benerman/github/OSRS-Bingo-Discord-Bot/template_images/bingo_card_image.png",
+            "image": "images/bingo_card_image.png",
+            "board": "template_images/bingo_card_image.png",
             "tiles_completed": []
         },
         "Team 3": {
@@ -39,8 +39,8 @@
             "prev": 0,
             "reroll": 0,
             "roll_history": [],
-            "image": "/home/benerman/github/OSRS-Bingo-Discord-Bot/images/bingo_card_image.png",
-            "board": "/home/benerman/github/OSRS-Bingo-Discord-Bot/template_images/bingo_card_image.png",
+            "image": "images/bingo_card_image.png",
+            "board": "template_images/bingo_card_image.png",
             "tiles_completed": []
         },
         "Team 4": {
@@ -48,8 +48,8 @@
             "prev": 0,
             "reroll": 0,
             "roll_history": [],
-            "image": "/home/benerman/github/OSRS-Bingo-Discord-Bot/images/bingo_card_image.png",
-            "board": "/home/benerman/github/OSRS-Bingo-Discord-Bot/template_images/bingo_card_image.png",
+            "image": "images/bingo_card_image.png",
+            "board": "template_images/bingo_card_image.png",
             "tiles_completed": []
         },
         "Team 5": {
@@ -57,8 +57,8 @@
             "prev": 0,
             "reroll": 0,
             "roll_history": [],
-            "image": "/home/benerman/github/OSRS-Bingo-Discord-Bot/images/bingo_card_image.png",
-            "board": "/home/benerman/github/OSRS-Bingo-Discord-Bot/template_images/bingo_card_image.png",
+            "image": "images/bingo_card_image.png",
+            "board": "template_images/bingo_card_image.png",
             "tiles_completed": []
         },
         "Team 6": {
@@ -66,8 +66,8 @@
             "prev": 0,
             "reroll": 0,
             "roll_history": [],
-            "image": "/home/benerman/github/OSRS-Bingo-Discord-Bot/images/bingo_card_image.png",
-            "board": "/home/benerman/github/OSRS-Bingo-Discord-Bot/template_images/bingo_card_image.png",
+            "image": "images/bingo_card_image.png",
+            "board": "template_images/bingo_card_image.png",
             "tiles_completed": []
         },
         "Team 7": {
@@ -75,7 +75,7 @@
             "prev": 0,
             "reroll": 0,
             "roll_history": [],
-            "image": "/home/benerman/github/OSRS-Bingo-Discord-Bot/images/bingo_card_image.png",
+            "image": "images/bingo_card_image.png",
             "tiles_completed": []
         }
     },
@@ -88,8 +88,8 @@
         "y": 0,
         "gutter": 15
     },
-    "board_template": "/home/benerman/github/OSRS-Bingo-Discord-Bot/template_images/bingo_card_image.png",
-    "board_latest": "/home/benerman/github/OSRS-Bingo-Discord-Bot/template_images/generated/CNL-2025-01-24 16:37:44.482851.png",
+    "board_template": "template_images/bingo_card_image.png",
+    "board_latest": "template_images/generated/CNL-2025-01-24 16:37:44.482851.png",
     "board_bounds": {
         "tile_count": 100,
         "tile_size": 100,
