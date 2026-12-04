@@ -19,6 +19,7 @@ from discord import Role
 from typing import List, Optional
 from PIL import Image, ImageDraw
 import csv
+import string
 from io import StringIO
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,35 @@ def validate_image_path(path: str) -> str:
     if not any(resolved.startswith(os.path.realpath(d)) for d in ALLOWED_IMAGE_DIRS):
         raise ValueError(f"Image path escapes allowed directories: {path}")
     return resolved
+
+
+def resolve_stored_image_path(path: str) -> str:
+    """
+    Resolve an image path saved in settings.json.
+
+    Paths are saved relative to the bot folder, but older settings.json files
+    hold absolute paths from wherever the bot ran before (e.g. a dev machine
+    instead of the Docker container). Those are moved under this bot's
+    "images" or "template_images" folder by the part after that folder name.
+    """
+    if not path:
+        raise ValueError("No image path is set.")
+    if not os.path.isabs(path):
+        path = os.path.join(os.getcwd(), path)
+    try:
+        return validate_image_path(path)
+    except ValueError:
+        parts = path.replace("\\", "/").split("/")
+        for folder, base in (("template_images", IMAGE_TEMPLATE_PATH), ("images", IMAGE_PATH)):
+            if folder in parts:
+                index = len(parts) - 1 - parts[::-1].index(folder)
+                return validate_image_path(os.path.join(base, *parts[index + 1:]))
+        raise
+
+
+def stored_image_path(path: str) -> str:
+    """The form of an image path saved in settings.json: relative to the bot folder."""
+    return os.path.relpath(path, os.getcwd()).replace("\\", "/")
 
 logger.info(f"{IMAGE_PATH = }")
 
@@ -133,13 +163,18 @@ default_settings_dict = {
         "show_tile_count": True,
     },
     "submissions": {"next_id": 1, "items": {}},
+    "board_layout": {"rows": 5, "columns": 5, "tiles": []},
 }
 
 # Defaults for settings.json files created before scoring existed.
 DEFAULT_SCORING = dict(default_settings_dict["scoring"])
 
-# Normal mode bingo cards are a 5x5 grid.
-BOARD_SIZE = 5
+# Normal mode bingo cards default to a 5x5 grid with a tile in every cell.
+# /board_layout changes the grid size and which cells are tiles.
+DEFAULT_BOARD_LAYOUT = dict(default_settings_dict["board_layout"])
+
+# Largest grid /board_layout allows: columns A-J, rows 1-10.
+MAX_BOARD_SIZE = 10
 
 # Team score changes kept per team for /score history and /score undo.
 SCORE_LOG_LIMIT = 200
@@ -620,15 +655,17 @@ def create_tile_embed(tiles: dict, tile_number: str) -> discord.Embed:
     return embed
 
 
-def _tile_mark_box(img_size, image_bounds: dict, row: int, column: int) -> (list, int):
+def _tile_mark_box(img_size, image_bounds: dict, row: int, column: int, rows: int, columns: int) -> (list, int):
     """
-    Get the pixel box for a 5x5 bingo tile and the line width to mark it with.
+    Get the pixel box for a bingo tile and the line width to mark it with.
 
     Args:
         img_size (tuple): The (width, height) of the card image.
         image_bounds (dict): settings["image_bounds"] from /set_image_bounds.
         row (int): The 1-indexed row of the tile.
         column (int): The 1-indexed column of the tile.
+        rows (int): Rows in the board layout.
+        columns (int): Columns in the board layout.
 
     Returns:
         tuple: ([x1, y1, x2, y2], line width)
@@ -640,15 +677,15 @@ def _tile_mark_box(img_size, image_bounds: dict, row: int, column: int) -> (list
     gutter = image_bounds.get("gutter") or 0
     if not image_bounds.get("x") and not image_bounds.get("y"):
         width, height = img_size
-        width = width - (x_offset + x_right_offset + ((BOARD_SIZE - 1) * gutter))
-        height = height - (y_offset + y_bottom_offset + ((BOARD_SIZE - 1) * gutter))
+        width = width - (x_offset + x_right_offset + ((columns - 1) * gutter))
+        height = height - (y_offset + y_bottom_offset + ((rows - 1) * gutter))
     else:
         width = image_bounds["x"]
         height = image_bounds["y"]
 
     line_width = max(1, int(width * 0.01 / 2))
-    tile_width = width // BOARD_SIZE
-    tile_height = height // BOARD_SIZE
+    tile_width = width // columns
+    tile_height = height // rows
 
     # Zero-indexed row and column
     row -= 1
@@ -681,8 +718,11 @@ def render_team_card(settings: dict, team_name: str) -> str:
     with Image.open(base_path) as base:
         img = base.convert("RGBA")
     draw = ImageDraw.Draw(img)
+    layout = get_board_layout(settings)
     for row, column in settings["teams"][team_name].get("tiles_completed", []):
-        box, line_width = _tile_mark_box(img.size, settings.get("image_bounds", {}), row, column)
+        box, line_width = _tile_mark_box(
+            img.size, settings.get("image_bounds", {}), row, column, layout["rows"], layout["columns"]
+        )
         x1, y1, x2, y2 = box
         draw.rectangle(box, outline="red", width=line_width)
         draw.line([(x1, y1), (x2, y2)], fill="red", width=line_width)
@@ -709,23 +749,105 @@ def get_scoring(settings: dict) -> dict:
 
 def location_label(row: int, column: int) -> str:
     """Turn a 1-indexed (row, column) into an Excel-style label such as "A1"."""
-    return f"{'ABCDE'[column - 1]}{row}"
+    return f"{string.ascii_uppercase[column - 1]}{row}"
 
 
-def tile_key_for_location(row: int, column: int) -> str:
+TABLE_LOCATION_RE = re.compile(r"^\s*([A-Za-z])\s*(\d{1,2})\s*$")
+
+
+def parse_location_label(location: str) -> Optional[tuple]:
     """
-    The settings["items"] key for a 5x5 board location. Tiles are read from
-    the sheet left to right, top to bottom: A1-E1 are tiles 1-5, A2 is tile 6.
+    Parse an Excel-style location such as "A1" or "c3" without checking it
+    against the board.
+
+    Returns:
+        tuple: (row, column), both 1-indexed, or None if it isn't a location.
     """
-    return str((row - 1) * BOARD_SIZE + column)
-
-
-def location_for_tile_key(key) -> Optional[tuple]:
-    """The (row, column) of a tile number on the 5x5 board, or None if it is off the board."""
-    index = int(key)
-    if not 1 <= index <= BOARD_SIZE * BOARD_SIZE:
+    match = TABLE_LOCATION_RE.match(location or "")
+    if not match:
         return None
-    return (index - 1) // BOARD_SIZE + 1, (index - 1) % BOARD_SIZE + 1
+    return int(match.group(2)), string.ascii_lowercase.index(match.group(1).lower()) + 1
+
+
+def get_board_layout(settings: dict) -> dict:
+    """
+    The normal mode board layout: grid size and the tile cells in sheet order.
+    An empty "tiles" list means every cell, read left to right, top to bottom.
+
+    Returns:
+        dict: {"rows": int, "columns": int, "positions": [(row, column), ...]}
+    """
+    layout = {**DEFAULT_BOARD_LAYOUT, **(settings.get("board_layout") or {})}
+    rows, columns = int(layout["rows"]), int(layout["columns"])
+    positions = []
+    for label in layout.get("tiles") or []:
+        p = parse_location_label(label)
+        # Skip cells outside the grid and repeats from a hand-edited settings.json.
+        if p and 1 <= p[0] <= rows and 1 <= p[1] <= columns and p not in positions:
+            positions.append(p)
+    if not positions:
+        positions = [(r, c) for r in range(1, rows + 1) for c in range(1, columns + 1)]
+    return {"rows": rows, "columns": columns, "positions": positions}
+
+
+def tile_key_for_location(settings: dict, row: int, column: int) -> Optional[str]:
+    """
+    The settings["items"] key for a board location, or None if that cell
+    isn't a tile. Sheet row N is the Nth tile in the board layout. On the
+    default 5x5 board, A1-E1 are tiles 1-5 and A2 is tile 6.
+    """
+    positions = get_board_layout(settings)["positions"]
+    try:
+        return str(positions.index((row, column)) + 1)
+    except ValueError:
+        return None
+
+
+def location_for_tile_key(settings: dict, key) -> Optional[tuple]:
+    """The (row, column) of a tile number in the board layout, or None if it is off the board."""
+    positions = get_board_layout(settings)["positions"]
+    index = int(key)
+    if not 1 <= index <= len(positions):
+        return None
+    return positions[index - 1]
+
+
+def board_location_hint(settings: dict) -> str:
+    """Which locations the board accepts, for error messages."""
+    layout = get_board_layout(settings)
+    if len(layout["positions"]) == layout["rows"] * layout["columns"]:
+        last = location_label(layout["rows"], layout["columns"])
+        return f'Use a location A1-{last}, e.g. "A1".'
+    return "Use one of: " + ", ".join(location_label(*p) for p in layout["positions"]) + "."
+
+
+def parse_table_location(settings: dict, location: str) -> Optional[tuple]:
+    """
+    Parse an Excel-style board location such as "A1" or "e5", accepting it
+    only if it is a tile in the board layout.
+
+    Returns:
+        tuple: (row, column), both 1-indexed, or None if it isn't a tile.
+    """
+    parsed = parse_location_label(location)
+    if parsed is None or parsed not in get_board_layout(settings)["positions"]:
+        return None
+    return parsed
+
+
+def board_lines(layout: dict) -> list:
+    """
+    The rows, columns and (on a square grid) diagonals made up entirely of
+    tiles. A line with a non-tile cell in it doesn't count.
+    """
+    rows, columns = layout["rows"], layout["columns"]
+    cells = set(layout["positions"])
+    lines = [[(r, c) for c in range(1, columns + 1)] for r in range(1, rows + 1)]
+    lines += [[(r, c) for r in range(1, rows + 1)] for c in range(1, columns + 1)]
+    if rows == columns:
+        lines.append([(i, i) for i in range(1, rows + 1)])
+        lines.append([(i, rows + 1 - i) for i in range(1, rows + 1)])
+    return [line for line in lines if len(line) > 1 and all(cell in cells for cell in line)]
 
 
 def tile_points(settings: dict, item: Optional[dict]) -> int:
@@ -739,25 +861,21 @@ def tile_points(settings: dict, item: Optional[dict]) -> int:
 
 def describe_location(settings: dict, row: int, column: int) -> str:
     """Label for a normal mode tile, e.g. "A1 Zulrah"."""
-    item = settings.get("items", {}).get(tile_key_for_location(row, column))
+    item = settings.get("items", {}).get(tile_key_for_location(settings, row, column))
     label = location_label(row, column)
     return f"{label} {item['name']}" if item and item.get("name") else label
 
 
-def completed_lines(tiles) -> int:
-    """Count the completed rows, columns and diagonals on a 5x5 board."""
+def completed_lines(settings: dict, tiles) -> int:
+    """Count the completed rows, columns and diagonals in the board layout."""
     done = {tuple(t) for t in tiles}
-    span = range(1, BOARD_SIZE + 1)
-    lines = [[(r, c) for c in span] for r in span]
-    lines += [[(r, c) for r in span] for c in span]
-    lines.append([(i, i) for i in span])
-    lines.append([(i, BOARD_SIZE + 1 - i) for i in span])
-    return sum(all(cell in done for cell in line) for line in lines)
+    return sum(all(cell in done for cell in line) for line in board_lines(get_board_layout(settings)))
 
 
-def is_blackout(tiles) -> bool:
-    """True when every tile on the 5x5 board is completed."""
-    return len({tuple(t) for t in tiles}) >= BOARD_SIZE * BOARD_SIZE
+def is_blackout(settings: dict, tiles) -> bool:
+    """True when every tile in the board layout is completed."""
+    done = {tuple(t) for t in tiles}
+    return all(p in done for p in get_board_layout(settings)["positions"])
 
 
 def clamp_score(settings: dict, value: int) -> int:
@@ -830,7 +948,7 @@ def _bonus_changes(settings, team_name, old_tiles, new_tiles, *, by, group) -> l
     """Score log entries for rows/columns/diagonals and blackout gained or lost."""
     scoring = get_scoring(settings)
     entries = []
-    line_change = completed_lines(new_tiles) - completed_lines(old_tiles)
+    line_change = completed_lines(settings, new_tiles) - completed_lines(settings, old_tiles)
     if line_change and scoring["line_bonus"]:
         entries.append(apply_score_change(
             settings, team_name,
@@ -838,7 +956,7 @@ def _bonus_changes(settings, team_name, old_tiles, new_tiles, *, by, group) -> l
             reason=f"{abs(line_change)} line(s) {'completed' if line_change > 0 else 'broken'}",
             by=by, kind="bonus", group=group,
         ))
-    blackout_change = int(is_blackout(new_tiles)) - int(is_blackout(old_tiles))
+    blackout_change = int(is_blackout(settings, new_tiles)) - int(is_blackout(settings, old_tiles))
     if blackout_change and scoring["blackout_bonus"]:
         entries.append(apply_score_change(
             settings, team_name,
@@ -862,7 +980,7 @@ def complete_tile(settings: dict, team_name: str, row: int, column: int, *, by: 
         return None
     old_tiles = [list(t) for t in tiles]
     tiles.append([row, column])
-    item = settings.get("items", {}).get(tile_key_for_location(row, column))
+    item = settings.get("items", {}).get(tile_key_for_location(settings, row, column))
     label = describe_location(settings, row, column)
     entry = apply_score_change(
         settings, team_name,
@@ -886,7 +1004,7 @@ def uncomplete_tile(settings: dict, team_name: str, row: int, column: int, *, by
         return None
     old_tiles = [list(t) for t in tiles]
     tiles.remove([row, column])
-    item = settings.get("items", {}).get(tile_key_for_location(row, column))
+    item = settings.get("items", {}).get(tile_key_for_location(settings, row, column))
     entry = apply_score_change(
         settings, team_name,
         delta=-tile_points(settings, item),
@@ -966,25 +1084,6 @@ def rank_teams(scores: list) -> list:
     return ranked
 
 
-TABLE_LOCATION_RE = re.compile(r"^\s*([A-Ea-e])\s*([1-5])\s*$")
-
-
-def parse_table_location(location: str) -> Optional[tuple]:
-    """
-    Parse an Excel-style 5x5 board location such as "A1" or "e5".
-    Columns are A-E, rows are 1-5.
-
-    Returns:
-        tuple: (row, column), both 1-indexed, or None if the location is invalid.
-    """
-    match = TABLE_LOCATION_RE.match(location or "")
-    if not match:
-        return None
-    col = "abcde".index(match.group(1).lower()) + 1
-    row = int(match.group(2))
-    return row, col
-
-
 def generate_team_assignment_text(all_roles, total_teams, settings=None) -> str:
     """
     Generate a text representation of team assignments based on the given roles and total number of teams.
@@ -1058,10 +1157,13 @@ async def mark_team_icons_on_board(interaction: discord.Interaction) -> str:
     if settings['bot_mode']['current'] != "chutes and ladders":
         await interaction.followup.send("Error: Bot mode is set to something other than 'chutes and ladders'")
         return 
-    image_path_src = validate_image_path(settings['board_template'])
+    try:
+        image_path_src = resolve_stored_image_path(settings['board_template'])
+    except ValueError:
+        image_path_src = ""
     if not os.path.exists(image_path_src):
         image_path_src = os.path.join(IMAGE_TEMPLATE_PATH, "bingo_card_image.png")
-        settings['board_template'] = image_path_src
+    settings['board_template'] = stored_image_path(image_path_src)
     board_bounds = settings["board_bounds"]
     img_board = Image.open(image_path_src)
     tile_count = board_bounds['tile_count']
@@ -1129,7 +1231,7 @@ async def mark_team_icons_on_board(interaction: discord.Interaction) -> str:
         os.mkdir(os.path.join(os.path.dirname(image_path_src), "generated"))
     new_image_path = os.path.join(os.path.dirname(image_path_src), "generated", img_name)
     img_board.save(new_image_path)
-    settings["board_latest"] = new_image_path
+    settings["board_latest"] = stored_image_path(new_image_path)
     update_settings_json(settings)
     return new_image_path
 
@@ -1137,8 +1239,14 @@ async def mark_team_icons_on_board(interaction: discord.Interaction) -> str:
 async def purge_images(type: str) -> str:
     settings = load_settings_json()
     if type == "chutes and ladders":
-        folder_path = os.path.join(os.path.dirname(validate_image_path(settings['board_template'])), "generated")
-        old_image_files = [x for x in os.listdir(folder_path) if "CNL-" in x]
+        try:
+            template = resolve_stored_image_path(settings['board_template'])
+        except ValueError:
+            template = os.path.join(IMAGE_TEMPLATE_PATH, "bingo_card_image.png")
+        folder_path = os.path.join(os.path.dirname(template), "generated")
+        if not os.path.isdir(folder_path):
+            return "No generated chutes and ladders images to remove."
+        old_image_files = [x for x in os.listdir(folder_path) if x.startswith("CNL-")]
         for file in old_image_files:
             os.remove(os.path.join(folder_path, file))
         return f"Removed {len(old_image_files)} image files."
@@ -1331,9 +1439,10 @@ def build_score_text(settings: dict) -> str:
         board_tiles = settings.get("board_bounds", {}).get("tile_count") or board_tiles
 
     show_tile_count = get_scoring(settings)["show_tile_count"]
-    # Count against the tiles actually loaded (up to the 5x5 card), so a
-    # smaller bingo doesn't show "/25".
-    tile_total = min(len(settings.get("items", {})), BOARD_SIZE * BOARD_SIZE) or BOARD_SIZE * BOARD_SIZE
+    # Count against the tiles actually loaded (up to the board layout's
+    # tiles), so a smaller bingo doesn't show "/25".
+    layout_tiles = len(get_board_layout(settings)["positions"])
+    tile_total = min(len(settings.get("items", {})), layout_tiles) or layout_tiles
 
     lines = ["## Scoreboard"]
     for place, key, score in ranked:
@@ -2887,7 +2996,7 @@ async def version(
 @has_role("Bingo Moderator")
 @app_commands.autocomplete(team_name=team_names_autocomplete)
 @bot.tree.command(name="mark_specific_tile_completed",
-    description=f"Mark a tile as completed on the bingo board, Column A-E. Row 1-5. 'A1' for example.")
+    description=f"Mark a tile as completed on the bingo board, e.g. 'A1'. See /board_layout for the tiles.")
 async def mark_specific_tile_completed(interaction: discord.Interaction, team_name: str, location: str):
     """
     Marks a tile as completed for a specific team, adds its points (and any
@@ -2910,11 +3019,9 @@ async def mark_specific_tile_completed(interaction: discord.Interaction, team_na
     if error:
         await interaction.followup.send(error)
         return
-    parsed = parse_table_location(location)
+    parsed = parse_table_location(settings, location)
     if parsed is None:
-        await interaction.followup.send(
-            f'"{location}" is not a valid tile. Use a column A-E and a row 1-5, e.g. "A1".'
-        )
+        await interaction.followup.send(f'"{location}" is not a tile on the board. {board_location_hint(settings)}')
         return
     row, col = parsed
     await interaction.followup.send(
@@ -3020,7 +3127,7 @@ async def upload_board_image(interaction: discord.Interaction, file: discord.Att
         # check game style
         if settings["bot_mode"]["current"] == "chutes and ladders":
             image_path = os.path.join(IMAGE_TEMPLATE_PATH, "bingo_card_image.png")
-            settings["board_template"] = image_path
+            settings["board_template"] = stored_image_path(image_path)
         else:
             image_path = os.path.join(IMAGE_PATH, "bingo_card_image.png")
             # update all settings['teams'][team_name]['image']
@@ -3619,16 +3726,135 @@ async def unmark_tile_completed(interaction: discord.Interaction, team_name: str
     if error:
         await interaction.followup.send(error)
         return
-    parsed = parse_table_location(location)
+    parsed = parse_table_location(settings, location)
     if parsed is None:
-        await interaction.followup.send(
-            f'"{location}" is not a valid tile. Use a column A-E and a row 1-5, e.g. "A1".'
-        )
+        await interaction.followup.send(f'"{location}" is not a tile on the board. {board_location_hint(settings)}')
         return
     row, col = parsed
     await interaction.followup.send(
         await set_tile_completion(interaction, team_name, row, col, completed=False)
     )
+
+
+def format_board_layout(settings: dict) -> str:
+    """
+    Describe the board layout: size, tile count, lines, and a grid showing
+    which sheet row (tile number) goes in each cell.
+    """
+    layout = get_board_layout(settings)
+    rows, columns, positions = layout["rows"], layout["columns"], layout["positions"]
+    numbers = {p: i + 1 for i, p in enumerate(positions)}
+    width = max(2, len(str(len(positions))))
+    grid = ["   " + " ".join(string.ascii_uppercase[c].rjust(width) for c in range(columns))]
+    for r in range(1, rows + 1):
+        cells = [str(numbers.get((r, c), ".")).rjust(width) for c in range(1, columns + 1)]
+        grid.append(f"{r:>2} " + " ".join(cells))
+    line_count = len(board_lines(layout))
+    line_bonus = get_scoring(settings)["line_bonus"]
+    lines = [
+        f"Board layout: {columns} columns x {rows} rows, {len(positions)} tiles, {line_count} possible line(s).",
+        "Numbers are the tile's row in the sheet (blank rows skipped). '.' is not a tile.",
+        "```\n" + "\n".join(grid) + "\n```",
+        f"line_bonus is {line_bonus}" + (" (off)." if not line_bonus else " points per line.")
+        + " Change it with /score config.",
+    ]
+    loaded = len(settings.get("items", {}))
+    if loaded and loaded != len(positions):
+        lines.append(
+            f"Warning: {loaded} tile(s) are loaded from the sheet but the layout has {len(positions)}. "
+            + ("Extra sheet rows are not on the board." if loaded > len(positions) else "Some cells have no tile.")
+        )
+    return "\n".join(lines)
+
+
+def parse_layout_tiles(text: str, rows: int, columns: int) -> (list, Optional[str]):
+    """
+    Parse the tiles option of /board_layout, e.g. "A1 C1 B2 A3 C3".
+
+    Returns:
+        tuple: (list of labels in order, None), ([], None) for every cell,
+        or (None, error message)
+    """
+    parts = [p for p in re.split(r"[\s,]+", text.strip()) if p]
+    if not parts or (len(parts) == 1 and parts[0].lower() == "all"):
+        return [], None
+    labels = []
+    for part in parts:
+        parsed = parse_location_label(part)
+        if parsed is None:
+            return None, f'"{part}" is not a location like A1.'
+        row, column = parsed
+        if not (1 <= row <= rows and 1 <= column <= columns):
+            return None, f'{part.upper()} is outside the {columns}x{rows} grid (A1-{location_label(rows, columns)}).'
+        label = location_label(row, column)
+        if label in labels:
+            return None, f"{label} is listed more than once."
+        labels.append(label)
+    return labels, None
+
+
+@bot.tree.command(name="board_layout", description="View or change the normal bingo grid size and which cells are tiles.")
+@app_commands.describe(
+    rows="Rows on the bingo card (1-10)",
+    columns="Columns on the bingo card (1-10, A-J)",
+    tiles="Tile cells in sheet order, e.g. 'A1 C1 B2 A3 C3'. Leave out or 'all' for every cell",
+    reset="Go back to the default 5x5 board with a tile in every cell",
+)
+@has_role(MODERATOR_ROLE)
+async def board_layout(
+    interaction: discord.Interaction,
+    rows: Optional[app_commands.Range[int, 1, MAX_BOARD_SIZE]] = None,
+    columns: Optional[app_commands.Range[int, 1, MAX_BOARD_SIZE]] = None,
+    tiles: Optional[str] = None,
+    reset: bool = False,
+):
+    """
+    Show the board layout, or change it. Changing the grid size without
+    giving tiles makes every cell a tile. Refused while any team has a
+    completed tile or a submission is pending, since those are stored by
+    location and tile number.
+    """
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    changing = reset or rows is not None or columns is not None or tiles is not None
+    if not changing:
+        await interaction.followup.send(format_board_layout(load_settings_json()), ephemeral=True)
+        return
+    error = None
+    async with edit_settings() as settings:
+        teams_with_tiles = [
+            get_team_display_name(settings, key) for key, team in settings["teams"].items()
+            if team.get("tiles_completed")
+        ]
+        pending = [s for s in get_submissions(settings)["items"].values() if s["status"] == "pending"]
+        if teams_with_tiles:
+            error = (
+                f"Can't change the board layout while teams have completed tiles ({', '.join(teams_with_tiles)}). "
+                "Unmark them or run /reset_bingo_settings first."
+            )
+        elif pending:
+            error = f"Can't change the board layout while {len(pending)} submission(s) are pending. Approve or reject them first."
+        elif reset:
+            settings["board_layout"] = dict(DEFAULT_BOARD_LAYOUT)
+        else:
+            current = get_board_layout(settings)
+            new_rows = rows or current["rows"]
+            new_columns = columns or current["columns"]
+            if tiles is not None:
+                labels, error = parse_layout_tiles(tiles, new_rows, new_columns)
+            elif (new_rows, new_columns) == (current["rows"], current["columns"]):
+                labels = (settings.get("board_layout") or {}).get("tiles") or []
+            else:
+                labels = []
+            if not error:
+                settings["board_layout"] = {"rows": new_rows, "columns": new_columns, "tiles": labels}
+    if error:
+        await interaction.followup.send(error, ephemeral=True)
+        return
+    message = ("Board layout reset to the default.\n" if reset else "Board layout updated.\n") + format_board_layout(settings)
+    score_error = await update_server_score_board_channel(interaction)
+    if score_error:
+        message += f"\n{score_error}"
+    await interaction.followup.send(message[:2000], ephemeral=True)
 
 
 # ======================================= Submissions ====================================================
@@ -3654,7 +3880,7 @@ def submission_tile_label(settings: dict, tile_key: str) -> str:
     item = settings.get("items", {}).get(str(tile_key), {})
     if is_board_mode(settings):
         return f"Tile {tile_key}{' ' + item['name'] if item.get('name') else ''}"
-    location = location_for_tile_key(tile_key)
+    location = location_for_tile_key(settings, tile_key)
     return describe_location(settings, *location) if location else f"Tile {tile_key}"
 
 
@@ -3672,15 +3898,15 @@ def resolve_submission_tile(settings: dict, channel_name: str, tile_arg: Optiona
     if tile_arg:
         tile_arg = tile_arg.strip()
         if not is_board_mode(settings):
-            parsed = parse_table_location(tile_arg)
+            parsed = parse_table_location(settings, tile_arg)
             if parsed:
-                return tile_key_for_location(*parsed), None
+                return tile_key_for_location(settings, *parsed), None
         if tile_arg.isdigit() and tile_arg in items:
-            if not is_board_mode(settings) and location_for_tile_key(tile_arg) is None:
-                return None, f"Tile {tile_arg} is not on the 5x5 board."
+            if not is_board_mode(settings) and location_for_tile_key(settings, tile_arg) is None:
+                return None, f"Tile {tile_arg} is not on the board layout."
             return tile_arg, None
-        hint = "a tile number" if is_board_mode(settings) else "a location A1-E5"
-        return None, f'"{tile_arg}" is not a tile. Use {hint}.'
+        hint = "Use a tile number." if is_board_mode(settings) else board_location_hint(settings)
+        return None, f'"{tile_arg}" is not a tile. {hint}'
     if is_board_mode(settings):
         # Rolled tile channels are named "<tile>-<name>"
         match = re.match(r"^(\d+)-", channel_name)
@@ -3690,8 +3916,8 @@ def resolve_submission_tile(settings: dict, channel_name: str, tile_arg: Optiona
         slug = channel_slug(channel_name)
         for key, item in items.items():
             if item.get("name") and channel_slug(create_discord_friendly_name(item["name"])) == slug:
-                if location_for_tile_key(key) is None:
-                    return None, f"Tile {key} is not on the 5x5 board."
+                if location_for_tile_key(settings, key) is None:
+                    return None, f"Tile {key} is not on the board layout."
                 return key, None
     return None, "Use /submit in the tile's channel, or say which tile with the tile option."
 
@@ -3835,8 +4061,10 @@ async def approve_submission(interaction: discord.Interaction, submission_id: in
                     if int(sub["tile"]) not in done:
                         done.append(int(sub["tile"]))
                     sub["result"] = "Tile recorded as completed."
+                elif location_for_tile_key(settings, sub["tile"]) is None:
+                    sub["result"] = "The tile is no longer on the board layout, so no points were added."
                 else:
-                    row, col = location_for_tile_key(sub["tile"])
+                    row, col = location_for_tile_key(settings, sub["tile"])
                     entries = complete_tile(
                         settings, sub["team"], row, col, by=by, reason=f"submission #{submission_id}"
                     )
@@ -3905,7 +4133,7 @@ PROOF_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 @bot.tree.command(name="submit", description="Submit a screenshot showing your team completed a tile, for moderators to approve.")
 @app_commands.describe(
     proof="Screenshot showing the tile is completed",
-    tile="Only needed outside the tile's channel: A1-E5, or the tile number in candyland/chutes and ladders",
+    tile="Only needed outside the tile's channel: a location like A1, or the tile number in candyland/chutes and ladders",
     note="Anything the moderators should know",
 )
 @app_commands.guild_only()
@@ -3939,7 +4167,7 @@ async def submit(
         return
     label = submission_tile_label(settings, tile_key)
     if not is_board_mode(settings):
-        if list(location_for_tile_key(tile_key)) in settings["teams"][team_name].get("tiles_completed", []):
+        if list(location_for_tile_key(settings, tile_key)) in settings["teams"][team_name].get("tiles_completed", []):
             await interaction.response.send_message(f"{label} is already completed for your team.", ephemeral=True)
             return
     for existing in get_submissions(settings)["items"].values():
