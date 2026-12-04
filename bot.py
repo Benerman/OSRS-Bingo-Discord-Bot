@@ -1413,14 +1413,18 @@ async def post_or_update_shared_bingo_card(
 ) -> Optional[str]:
     """
     Post or update a team's card in #bingo-boards, keeping one message per
-    team. Does nothing if the server has no #bingo-boards channel.
+    team.
 
     Returns:
-        str or None: An error message if the card couldn't be posted, otherwise None.
+        str or None: An error message if the channel can't be found or the
+        card couldn't be posted, otherwise None.
     """
     channel = find_bingo_boards_channel(guild, settings)
     if channel is None:
-        return None
+        channel_id = settings.get("bingo_boards_channel_id")
+        where = f"channel ID {channel_id} or " if channel_id else ""
+        logger.warning(f"No #{BINGO_BOARDS_CHANNEL} channel found")
+        return f"#{BINGO_BOARDS_CHANNEL} channel not found (looked for {where}a channel named {BINGO_BOARDS_CHANNEL})."
     embed, img = build_bingo_card_embed(settings, team_name, image_path)
     message = None
     msg_id = settings.get("posts", {}).get(BINGO_BOARDS_CHANNEL, {}).get(team_name)

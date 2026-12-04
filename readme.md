@@ -60,7 +60,7 @@ Uses the settings.json file to get the tiles(settings['items']).
 Posts a bingo card image in the corresponding team's Bingo Card Channel. Works in every bot mode.
 Each team's card is also posted in #bingo-boards, one message per team, and that message is edited whenever the
 team's card is posted or redrawn (marking, unmarking, undo or an approved submission). The channel is found by
-`bingo_boards_channel_id` in settings.json, otherwise by the name `bingo-boards`. Without that channel this step is skipped.
+`bingo_boards_channel_id` in settings.json, otherwise by the name `bingo-boards`. If neither is found, the reply says the channel can't be found.
 
     Parameters:
     - for_all_teams: A boolean indicating whether to post the bingo card for all teams or not. Default is False.
