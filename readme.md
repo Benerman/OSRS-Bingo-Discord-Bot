@@ -58,6 +58,9 @@ Uses the settings.json file to get the tiles(settings['items']).
 
 ### /post_bingo_card <for_all_teams: bool = False> <team_name: Optional[str] = None>
 Posts a bingo card image in the corresponding team's Bingo Card Channel. Works in every bot mode.
+Each team's card is also posted in #bingo-boards, one message per team, and that message is edited whenever the
+team's card is posted or redrawn (marking, unmarking, undo or an approved submission). The channel is found by
+`bingo_boards_channel_id` in settings.json, otherwise by the name `bingo-boards`. If neither is found, the reply says the channel can't be found.
 
     Parameters:
     - for_all_teams: A boolean indicating whether to post the bingo card for all teams or not. Default is False.
@@ -164,17 +167,21 @@ Uploads a board image and updates the default Bingo Card Image for all teams.
     Parameters:
     - file (discord.Attachment): The image file to be uploaded.
 
-### /set_image_bounds <x: int> <y: int> <x_left_offset: int> <x_right_offset: int> <y_top_offset: int> <y_bottom_offset: int> <gutter: int>        
-Sets the image bounds for each team in the settings.
+### /set_image_bounds [x] [y] [x_left_offset] [x_right_offset] [y_top_offset] [y_bottom_offset] [gutter]
+Sets where the tile grid sits on the normal mode bingo card image. The grid is split into the rows and columns from /board_layout.
+All values are in pixels and default to 0. The reply shows the tile size and grid position the bot will use, and warns if the grid goes past the image.
 
     Parameters:
-    - x: The x-coordinate of the image.
-    - y: The y-coordinate of the image.
-    - x_left_offset: The left offset of the image.
-    - x_right_offset: The right offset of the image.
-    - y_top_offset: The top offset of the image.
-    - y_bottom_offset: The bottom offset of the image.
-    - gutter: The gutter size of the image.
+    - x: Width of the tile grid. 0 = the image width minus x_left_offset and x_right_offset.
+    - y: Height of the tile grid. 0 = the image height minus y_top_offset and y_bottom_offset.
+    - x_left_offset: From the image's left edge to the grid.
+    - x_right_offset: From the grid to the image's right edge. Only used when x is 0.
+    - y_top_offset: From the image's top edge to the grid.
+    - y_bottom_offset: From the grid to the image's bottom edge. Only used when y is 0.
+    - gutter: Space between tiles (0 if they touch).
+
+    Example, a 1200x1200 image with the grid 128px from the left, 133px from the right and 163px from the top and bottom:
+    /set_image_bounds x_left_offset: 128 x_right_offset: 133 y_top_offset: 163 y_bottom_offset: 163
 
 ## Scoring Commands
 

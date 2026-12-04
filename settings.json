@@ -236,5 +236,6 @@
             "content": "Team 1: 0\nTeam 2: 0\nTeam 3: 0\nTeam 4: 0\nTeam 5: 0\nTeam 6: 0\nTeam 7: 0"
         }
     },
-    "brief_teams_channels": true
+    "brief_teams_channels": true,
+    "bingo_boards_channel_id": "1578268329767084072"
 }

@@ -164,6 +164,9 @@ default_settings_dict = {
     },
     "submissions": {"next_id": 1, "items": {}},
     "board_layout": {"rows": 5, "columns": 5, "tiles": []},
+    # Channel that shows every team's bingo card. If unset or not found, a
+    # channel named BINGO_BOARDS_CHANNEL is used.
+    "bingo_boards_channel_id": None,
 }
 
 # Defaults for settings.json files created before scoring existed.
@@ -181,6 +184,7 @@ SCORE_LOG_LIMIT = 200
 
 # Submissions are reviewed in #submissions, or in #bot-commands if that doesn't exist.
 SUBMISSIONS_CHANNEL = "submissions"
+BINGO_BOARDS_CHANNEL = "bingo-boards"
 
 roll_channel = "dice-roll"
 mod_channel = "bot-commands"
@@ -1365,6 +1369,22 @@ async def post_or_update_bingo_card(
     image_path = settings["teams"][team_name].get("image") or os.path.join(IMAGE_PATH, "bingo_card_image.png")
     if not os.path.exists(image_path):
         return f'No bingo card image found for "{get_team_display_name(settings, team_name)}". Use /upload_board_image first.'
+    embed, img = build_bingo_card_embed(settings, team_name, image_path)
+
+    # Edit the bot's latest card post if there is one, otherwise post a new one.
+    async for message in bingo_card_chan.history(limit=50):
+        if message.author == bot.user and message.embeds and message.embeds[0].title and message.embeds[0].title.endswith("Bingo Card"):
+            await message.edit(embed=embed, attachments=[img])
+            logger.info(f"Updated {team_name} Bingo Card Image")
+            break
+    else:
+        await bingo_card_chan.send(embed=embed, file=img)
+        logger.info(f"Posted {team_name} Bingo Card Image")
+    return await post_or_update_shared_bingo_card(interaction.guild, settings, team_name, image_path)
+
+
+def build_bingo_card_embed(settings: dict, team_name: str, image_path: str) -> (discord.Embed, discord.File):
+    """The embed and image file for a team's bingo card post."""
     # A fixed attachment name so the embed's attachment:// link always matches.
     filename = "bingo_card.png"
     img = discord.File(image_path, filename=filename)
@@ -1373,15 +1393,62 @@ async def post_or_update_bingo_card(
         color=0xF7E302,
     )
     embed.set_image(url=f"attachment://{filename}")
+    # The team key identifies the post in #bingo-boards even if the team is renamed.
+    embed.set_footer(text=team_name)
+    return embed, img
 
-    # Edit the bot's latest card post if there is one, otherwise post a new one.
-    async for message in bingo_card_chan.history(limit=50):
-        if message.author == bot.user and message.embeds and message.embeds[0].title and message.embeds[0].title.endswith("Bingo Card"):
+
+def find_bingo_boards_channel(guild: discord.Guild, settings: dict) -> Optional[discord.TextChannel]:
+    """The channel that shows every team's card: the saved channel ID, otherwise #bingo-boards."""
+    channel_id = settings.get("bingo_boards_channel_id")
+    if channel_id:
+        channel = guild.get_channel(int(channel_id))
+        if isinstance(channel, discord.TextChannel):
+            return channel
+    return discord.utils.get(guild.text_channels, name=BINGO_BOARDS_CHANNEL)
+
+
+async def post_or_update_shared_bingo_card(
+    guild: discord.Guild, settings: dict, team_name: str, image_path: str
+) -> Optional[str]:
+    """
+    Post or update a team's card in #bingo-boards, keeping one message per
+    team.
+
+    Returns:
+        str or None: An error message if the channel can't be found or the
+        card couldn't be posted, otherwise None.
+    """
+    channel = find_bingo_boards_channel(guild, settings)
+    if channel is None:
+        channel_id = settings.get("bingo_boards_channel_id")
+        where = f"channel ID {channel_id} or " if channel_id else ""
+        logger.warning(f"No #{BINGO_BOARDS_CHANNEL} channel found")
+        return f"#{BINGO_BOARDS_CHANNEL} channel not found (looked for {where}a channel named {BINGO_BOARDS_CHANNEL})."
+    embed, img = build_bingo_card_embed(settings, team_name, image_path)
+    message = None
+    msg_id = settings.get("posts", {}).get(BINGO_BOARDS_CHANNEL, {}).get(team_name)
+    try:
+        if msg_id:
+            try:
+                message = await channel.fetch_message(int(msg_id))
+            except discord.NotFound:
+                message = None
+        if message is None:
+            async for msg in channel.history(limit=100):
+                if msg.author == bot.user and msg.embeds and msg.embeds[0].footer.text == team_name:
+                    message = msg
+                    break
+        if message is None:
+            message = await channel.send(embed=embed, file=img)
+        else:
             await message.edit(embed=embed, attachments=[img])
-            logger.info(f"Updated {team_name} Bingo Card Image")
-            return None
-    await bingo_card_chan.send(embed=embed, file=img)
-    logger.info(f"Posted {team_name} Bingo Card Image")
+    except discord.HTTPException as e:
+        logger.error(f"Failed to post {team_name} card in #{channel.name}: {e}")
+        return f"Could not update #{channel.name}: {e}"
+    async with edit_settings() as latest:
+        latest.setdefault("posts", {}).setdefault(BINGO_BOARDS_CHANNEL, {})[team_name] = message.id
+    logger.info(f"Updated {team_name} card in #{channel.name}")
     return None
 
 async def update_team_bingo_card_channel(
@@ -3141,61 +3208,73 @@ async def upload_board_image(interaction: discord.Interaction, file: discord.Att
 
 @has_role("Bingo Moderator")
 @bot.tree.command(name="set_image_bounds",
-    description=f"Set the bounds for the bingo card to be auto marked as completed by bot.",)
+    description="Set where the tile grid sits on the bingo card image, so tiles are marked in the right place.",)
+@app_commands.describe(
+    x="Width of the tile grid in pixels. 0 = work it out from the image width minus the left/right offsets",
+    y="Height of the tile grid in pixels. 0 = work it out from the image height minus the top/bottom offsets",
+    x_left_offset="Pixels from the image's left edge to the grid's left edge",
+    x_right_offset="Pixels from the grid's right edge to the image's right edge (only used when x is 0)",
+    y_top_offset="Pixels from the image's top edge to the grid's top edge",
+    y_bottom_offset="Pixels from the grid's bottom edge to the image's bottom edge (only used when y is 0)",
+    gutter="Pixels of space between tiles (0 if tiles touch)",
+)
 async def set_image_bounds(
     interaction: discord.Interaction,
-    x: int,
-    y: int,
-    x_left_offset: int,
-    x_right_offset: int,
-    y_top_offset: int,
-    y_bottom_offset: int,
-    gutter: int,
+    x: app_commands.Range[int, 0] = 0,
+    y: app_commands.Range[int, 0] = 0,
+    x_left_offset: app_commands.Range[int, 0] = 0,
+    x_right_offset: app_commands.Range[int, 0] = 0,
+    y_top_offset: app_commands.Range[int, 0] = 0,
+    y_bottom_offset: app_commands.Range[int, 0] = 0,
+    gutter: app_commands.Range[int, 0] = 0,
 ):
     """
-    Sets the image bounds for each team in the settings.
+    Saves where the tile grid is on the normal mode bingo card image. The grid
+    is split into the board layout's rows and columns (see /board_layout).
 
     Parameters:
     - interaction: The discord interaction object.
-    - x: The x-coordinate of the image.
-    - y: The y-coordinate of the image.
-    - x_left_offset: The left offset of the image.
-    - x_right_offset: The right offset of the image.
-    - y_top_offset: The top offset of the image.
-    - y_bottom_offset: The bottom offset of the image.
-    - gutter: The gutter size of the image.
+    - x: Width of the tile grid in pixels, or 0 to use the image width minus the left and right offsets.
+    - y: Height of the tile grid in pixels, or 0 to use the image height minus the top and bottom offsets.
+    - x_left_offset: Pixels from the image's left edge to the grid.
+    - x_right_offset: Pixels from the grid to the image's right edge. Only used when x is 0.
+    - y_top_offset: Pixels from the image's top edge to the grid.
+    - y_bottom_offset: Pixels from the grid to the image's bottom edge. Only used when y is 0.
+    - gutter: Pixels between tiles.
 
     Returns:
     - None
     """
     await interaction.response.defer(thinking=True)
-    settings = load_settings_json()
-    team_names = [x for x in settings["teams"].keys()]
-    if (
-        x_left_offset == ""
-        or y_top_offset == ""
-        or x_right_offset == ""
-        or y_bottom_offset == ""
-        or x == ""
-        or y == ""
-        or gutter == ""
-    ):
-        await interaction.followup.send(f"Please provide all the required values")
-        return
-    else:
-        # update all settings['teams'][team_name]['image']
-        for team_name in team_names:
-            settings["image_bounds"] = {
-                "x_offset": x_left_offset,
-                "y_offset": y_top_offset,
-                "x_right_offset": x_right_offset,
-                "y_bottom_offset": y_bottom_offset,
-                "x": x,
-                "y": y,
-                "gutter": gutter,
-            }
-        update_settings_json(settings)
-        await interaction.followup.send(f"Image bounds for each team have been updated")
+    bounds = {
+        "x_offset": x_left_offset,
+        "y_offset": y_top_offset,
+        "x_right_offset": x_right_offset,
+        "y_bottom_offset": y_bottom_offset,
+        "x": x,
+        "y": y,
+        "gutter": gutter,
+    }
+    async with edit_settings() as settings:
+        settings["image_bounds"] = bounds
+    message = "Image bounds updated."
+    # Show the tile size the bot will use, measured on the current card image.
+    base_path = os.path.join(IMAGE_PATH, "bingo_card_image.png")
+    if not os.path.exists(base_path):
+        base_path = os.path.join(IMAGE_TEMPLATE_PATH, "bingo_card_image.png")
+    if os.path.exists(base_path):
+        with Image.open(base_path) as img:
+            size = img.size
+        layout = get_board_layout(settings)
+        first, _ = _tile_mark_box(size, bounds, 1, 1, layout["rows"], layout["columns"])
+        last, _ = _tile_mark_box(size, bounds, layout["rows"], layout["columns"], layout["rows"], layout["columns"])
+        message += (
+            f"\nCard image is {size[0]}x{size[1]}. Grid is {layout['columns']}x{layout['rows']} tiles of "
+            f"{first[2] - first[0]}x{first[3] - first[1]} px, from ({first[0]}, {first[1]}) to ({last[2]}, {last[3]})."
+        )
+        if last[2] > size[0] or last[3] > size[1]:
+            message += "\nWarning: the grid goes past the edge of the image. Check x and y, or set them to 0."
+    await interaction.followup.send(message)
 
 
 @has_role("Bingo Moderator")
