@@ -2640,10 +2640,13 @@ async def create_discord_text_channel(
 @has_role("Bingo Moderator")
 @app_commands.autocomplete(team_name=team_names_autocomplete)
 @bot.tree.command(name="create_team_channels",
-    description=f"Update the bingo tiles for a team. Useful for post start updates.")
+    description="Create a team's category and channels, or add any channels it is missing (e.g. new tiles).")
 async def create_team_channels(interaction: discord.Interaction, team_name: str):
     """
-    Creates team-specific channels in a Discord server.
+    Creates a team's category and channels. If the team already has a
+    category, only the channels it doesn't have yet are added, so this can be
+    run again after new tiles are loaded. Existing channels are never changed
+    or removed, and an existing category keeps its permissions.
 
     Parameters:
     - interaction (discord.Interaction): The interaction object representing the user's command interaction.
@@ -2658,22 +2661,17 @@ async def create_team_channels(interaction: discord.Interaction, team_name: str)
     if error:
         await interaction.followup.send(error)
         return
+    channels = await get_default_channels(interaction)
+    if channels is None:
+        # get_default_channels already told the moderator tiles are missing.
+        return
+    display = get_team_display_name(settings, team_name)
     team_names = list(settings["teams"].keys())
     team_number = team_names.index(team_name) + 1
     everyone_role = discord.utils.get(interaction.guild.roles, name="@everyone")
     spectator_role = discord.utils.get(interaction.guild.roles, name="spectator")
     bingo_bot_role = discord.utils.get(interaction.guild.roles, name="Bingo Bot")
     team_role = discord.utils.get(interaction.guild.roles, name=f"Team {team_number}")
-    existing = find_team_category(interaction.guild, settings, team_name)
-    if existing is not None:
-        await interaction.followup.send(
-            f'"{get_team_display_name(settings, team_name)}" already has a category ("{existing.name}"). '
-            "Use /delete_team first to start fresh."
-        )
-        return
-    cat = await interaction.guild.create_category(name=get_team_display_name(settings, team_name))
-    async with edit_settings() as latest:
-        latest["teams"][team_name]["category_id"] = cat.id
     overwrites_with_spectator = {
         interaction.guild.default_role: discord.PermissionOverwrite(
             read_messages=False, connect=False
@@ -2693,34 +2691,56 @@ async def create_team_channels(interaction: discord.Interaction, team_name: str)
         team_role: team_overwrites(),
         everyone_role: everyone_overwrites(),
     }
-    await cat.edit(overwrites=overwrites_with_spectator)
-    # Create Default Channels
-    # all_channels = []
-    channels = await get_default_channels(interaction)
+
+    cat = find_team_category(interaction.guild, settings, team_name)
+    new_category = cat is None
+    if new_category:
+        cat = await interaction.guild.create_category(name=display)
+        await cat.edit(overwrites=overwrites_with_spectator)
+    if settings["teams"][team_name].get("category_id") != cat.id:
+        async with edit_settings() as latest:
+            latest["teams"][team_name]["category_id"] = cat.id
+    # Compare normalised names, since Discord changes some characters in channel names.
+    existing = {channel_slug(ch.name) for ch in cat.channels}
+
+    board_mode = settings["bot_mode"]["current"] in ("candyland", "chutes and ladders")
+    created, skipped = [], 0
     for channel in channels:
-        settings = load_settings_json()
-        if settings["bot_mode"]["current"] == "candyland" or settings["bot_mode"]["current"] == "chutes and ladders":
+        if board_mode:
             channel_name = f"team-{team_number}-{channel}"
-            if channel_name == f"team-{team_number}-chat":
-                overwrites = overwrites_w_out_spectator
-            else:
-                overwrites = overwrites_with_spectator
+            description = ""
+            overwrites = overwrites_w_out_spectator if channel == "chat" else overwrites_with_spectator
         else:
             channel_name = channel["name"]
+            description = channel["description"]
             if channel_name == "chat":
                 channel_name = f"{team_number}-general-{channel_name}"
                 overwrites = overwrites_w_out_spectator
             else:
                 overwrites = overwrites_with_spectator
-        if "voice" in channel_name:
+        is_voice = "voice" in channel_name
+        if is_voice:
             channel_name = f"{team_number}-{channel_name}"
-            chan = await interaction.guild.create_voice_channel(
-                name=channel_name, category=cat, overwrites=overwrites
-            )
+        if channel_slug(channel_name) in existing:
+            skipped += 1
+            continue
+        if is_voice:
+            await interaction.guild.create_voice_channel(name=channel_name, category=cat, overwrites=overwrites)
         else:
-            description = channel["description"]
             await create_discord_text_channel(interaction, channel_name, description, cat, overwrites)
-    await interaction.followup.send(f'Channels created for "{get_team_display_name(settings, team_name)}"')
+        existing.add(channel_slug(channel_name))
+        created.append(channel_name)
+
+    if new_category:
+        message = f'Created "{cat.name}" with {len(created)} channel(s) for "{display}".'
+    elif created:
+        message = (
+            f'Added {len(created)} channel(s) to "{cat.name}": {", ".join(created)}. '
+            f"{skipped} already existed."
+        )
+    else:
+        message = f'"{cat.name}" already has all {skipped} channel(s). Nothing was added.'
+    await interaction.followup.send(message[:2000])
 
 
 @has_role("Bingo Moderator")
