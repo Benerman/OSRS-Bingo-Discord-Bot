@@ -39,7 +39,10 @@ Tiles without a points value are worth `default_tile_points` (see /score config)
 
 ### /create_team_channels <team_name: str>
 Creates the team's category (named after its display name) and team-specific channels of the tile lists(settings['items']).
-The category's ID is saved, so the bot finds it even if it is renamed. Refuses if the team already has a category; use /delete_team first.
+The category's ID is saved, so the bot finds it even if it is renamed.
+If the team already has a category, only the channels it is missing are added (for example after loading new tiles with /upload_tiles).
+Existing channels are never changed or removed, and the category's permissions are left as they are. Channel names are compared
+ignoring case and punctuation. With /brief_teams_channels enabled, tile channels aren't part of the list, so none are added.
 Adds to channel descriptions and posts message of the tile description.
 Adds some other basic channels specified:
     - DEFAULT_CHANNELS = ["chat", "bingo-card", "drop-spam", "pets", "voice-chat"]
